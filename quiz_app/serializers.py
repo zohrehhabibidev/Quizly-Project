@@ -57,3 +57,22 @@ class QuizCreateSerializer(serializers.Serializer):
             return normalize_youtube_url(value)
         except ValidationError as error:
             raise serializers.ValidationError(error.messages) from error
+
+
+class QuestionReadSerializer(QuestionSerializer):
+    """Serialize questions for quiz retrieval."""
+
+    class Meta(QuestionSerializer.Meta):
+        fields = (
+            'id',
+            'question_title',
+            'question_options',
+            'answer',
+        )
+        read_only_fields = fields
+
+
+class QuizReadSerializer(QuizSerializer):
+    """Serialize quizzes with prefetched questions."""
+
+    questions = QuestionReadSerializer(many=True, read_only=True)

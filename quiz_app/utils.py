@@ -3,6 +3,9 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from django.core.exceptions import ValidationError
+from django.db.models import Prefetch
+
+from .models import Question, Quiz
 
 
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com'}
@@ -53,3 +56,11 @@ def normalize_youtube_url(url):
     if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
         raise ValidationError('Invalid YouTube video ID.')
     return f'https://www.youtube.com/watch?v={video_id}'
+
+
+def get_quiz_queryset():
+    """Return quizzes with ordered, prefetched questions."""
+    questions = Question.objects.order_by('id')
+    return Quiz.objects.prefetch_related(
+        Prefetch('questions', queryset=questions)
+    ).order_by('-created_at', '-id')
