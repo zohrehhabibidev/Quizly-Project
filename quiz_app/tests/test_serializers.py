@@ -3,11 +3,16 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.test import SimpleTestCase
 from django.utils.dateparse import parse_datetime
 from rest_framework.renderers import JSONRenderer
 
 from ..models import Quiz, Question
-from ..serializers import QuizSerializer, QuestionSerializer
+from ..serializers import (
+    QuestionSerializer,
+    QuizSerializer,
+    QuizCreateSerializer,
+)
 
 
 class QuizSerializerTests(TestCase):
@@ -181,3 +186,75 @@ class QuizSerializerTests(TestCase):
         )
         self.assertEqual(len(questions), 10)
         self.assertEqual(correct_count, 10)
+
+
+class QuizCreateSerializerTests(SimpleTestCase):
+    """Test input validation for quiz creation."""
+
+    def test_url_regressions_return_field_errors(self):
+        """Expose URL validation failures under the submitted URL field."""
+        base = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+        values = (
+            '\t' + base, base + '\n', base + '\x7f', base + '&x=%ZZ',
+            base + '&v=', 'https://youtu.be/dQw4w9WgXcQ?v=aaaaaaaaaaa',
+        )
+        for value in values:
+            with self.subTest(value=value):
+                serializer = QuizCreateSerializer(data={'url': value})
+                self.assertFalse(serializer.is_valid())
+                self.assertEqual(set(serializer.errors), {'url'})
+                self.assertTrue(serializer.errors['url'])
+
+    def test_valid_url(self):
+        """Accept a valid standard YouTube URL."""
+        url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+        serializer = QuizCreateSerializer(data={'url': url})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(serializer.validated_data['url'], url)
+
+    def test_short_url_normalization(self):
+        """Normalize a shortened URL before returning validated data."""
+        serializer = QuizCreateSerializer(
+            data={'url': 'https://youtu.be/dQw4w9WgXcQ'}
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(
+            serializer.validated_data['url'],
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        )
+
+    def test_missing_url(self):
+        """Reject requests without a URL."""
+        serializer = QuizCreateSerializer(data={})
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('url', serializer.errors)
+
+    def test_invalid_url_values(self):
+        """Reject invalid URL values and data types."""
+        values = (
+            None, '', ' ', 123, True, [], {},
+            'https://example.com/video',
+            'https://youtube.com/watch?v=invalid',
+        )
+        for value in values:
+            with self.subTest(value=value):
+                serializer = QuizCreateSerializer(data={'url': value})
+                self.assertFalse(serializer.is_valid())
+                self.assertIn('url', serializer.errors)
+
+    def test_invalid_request_structure(self):
+        """Reject request bodies that are not objects."""
+        for value in ([], 'invalid', 123, True):
+            with self.subTest(value=value):
+                serializer = QuizCreateSerializer(data=value)
+                self.assertFalse(serializer.is_valid())
+                self.assertIn('non_field_errors', serializer.errors)
+
+    def test_owner_injection(self):
+        """Prevent ownership from entering validated data."""
+        serializer = QuizCreateSerializer(data={
+            'url': 'https://youtu.be/dQw4w9WgXcQ',
+            'owner': 999,
+        })
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertNotIn('owner', serializer.validated_data)
