@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 from .models import Quiz, Question
 from .utils import normalize_youtube_url
+from .validators import validate_plain_text
 
 
 class QuestionSerializer(serializers.ModelSerializer):
@@ -100,15 +101,12 @@ class QuizUpdateSerializer(serializers.ModelSerializer):
         if field not in self.fields:
             raise serializers.ValidationError(
                 {field: 'This field is not editable.'})
-        if not isinstance(value, str):
-            raise serializers.ValidationError({field: 'Expected a string.'})
-        if '<' in value or '>' in value:
-            raise serializers.ValidationError({field: 'HTML is not allowed.'})
         allowed_controls = '\t\r\n' if field == 'description' else ''
-        if any((ord(char) < 32 or 127 <= ord(char) <= 159)
-               and char not in allowed_controls for char in value):
+        try:
+            validate_plain_text(value, allowed_controls)
+        except ValidationError as error:
             raise serializers.ValidationError(
-                {field: 'Control characters are not allowed.'})
+                {field: error.messages}) from error
 
     def update(self, instance, validated_data):
         """Save only the submitted quiz fields."""
