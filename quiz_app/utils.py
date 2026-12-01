@@ -2,8 +2,11 @@
 import re
 import wave
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
+from pickle import UnpicklingError
 from tempfile import TemporaryDirectory
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 from yt_dlp import YoutubeDL
@@ -17,6 +20,8 @@ from .models import Question, Quiz
 
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com'}
 SHORT_HOST = 'youtu.be'
+_whisper_model_lock = Lock()
+_whisper_transcription_lock = Lock()
 
 
 def validate_raw_url(url):
@@ -75,6 +80,74 @@ def get_quiz_queryset():
 
 class AudioExtractionError(RuntimeError):
     """Expose a safe failure message for audio preparation."""
+
+
+class TranscriptionError(RuntimeError):
+    """Expose a safe failure message for transcription preparation."""
+
+
+def clean_transcript(result):
+    """Validate transcript text and remove only surrounding whitespace."""
+    if not isinstance(result, dict):
+        raise TranscriptionError('Invalid transcription result.')
+    transcript = result.get('text')
+    if not isinstance(transcript, str):
+        raise TranscriptionError('Invalid transcription result.')
+    transcript = transcript.strip()
+    if not transcript:
+        raise TranscriptionError('Invalid transcription result.')
+    return transcript
+
+
+def validate_transcription_path(audio_path):
+    """Return a local WAV path and translate audio validation failures."""
+    if not isinstance(audio_path, (str, Path)):
+        raise TranscriptionError('Invalid audio file.')
+    try:
+        audio_path = Path(audio_path)
+        if not audio_path.is_file():
+            raise TranscriptionError('Invalid audio file.')
+        validate_audio_file(audio_path)
+    except (AudioExtractionError, OSError, ValueError):
+        raise TranscriptionError('Invalid audio file.') from None
+    return audio_path
+
+
+def run_whisper_transcription(model, audio_path):
+    """Serialize shared-model inference and hide expected failure details."""
+    try:
+        with _whisper_transcription_lock:
+            return model.transcribe(
+                str(audio_path), fp16=False, task='transcribe',
+                language=None,
+            )
+    except (OSError, RuntimeError, ValueError, EOFError):
+        raise TranscriptionError('Audio transcription failed.') from None
+
+
+def transcribe_audio(audio_path):
+    """Transcribe a validated WAV and preserve its language and content."""
+    audio_path = validate_transcription_path(audio_path)
+    model = get_whisper_model()
+    return clean_transcript(run_whisper_transcription(model, audio_path))
+
+
+def get_whisper_model():
+    """Serialize access to the cached Whisper model loader."""
+    with _whisper_model_lock:
+        return _load_whisper_model()
+
+
+@lru_cache(maxsize=1)
+def _load_whisper_model():
+    """Lazily load and cache the multilingual base model on the CPU."""
+    try:
+        import whisper
+
+        return whisper.load_model('base', device='cpu')
+    except (ImportError, OSError, RuntimeError, ValueError,
+            EOFError, UnpicklingError):
+        raise TranscriptionError('Transcription model unavailable.') from None
 
 
 class AudioLogger:
