@@ -76,3 +76,45 @@ class QuizReadSerializer(QuizSerializer):
     """Serialize quizzes with prefetched questions."""
 
     questions = QuestionReadSerializer(many=True, read_only=True)
+
+
+class QuizUpdateSerializer(serializers.ModelSerializer):
+    """Validate editable quiz fields."""
+
+    class Meta:
+        model = Quiz
+        fields = ('title', 'description')
+
+    def to_internal_value(self, data):
+        """Reject unknown, repeated and unsafe fields before coercion."""
+        if isinstance(data, dict):
+            for field, value in data.items():
+                if hasattr(data, 'getlist') and len(data.getlist(field)) != 1:
+                    raise serializers.ValidationError(
+                        {field: 'Repeated fields are not allowed.'})
+                self.validate_input_field(field, value)
+        return super().to_internal_value(data)
+
+    def validate_input_field(self, field, value):
+        """Require editable strings without markup or unsafe controls."""
+        if field not in self.fields:
+            raise serializers.ValidationError(
+                {field: 'This field is not editable.'})
+        if not isinstance(value, str):
+            raise serializers.ValidationError({field: 'Expected a string.'})
+        if '<' in value or '>' in value:
+            raise serializers.ValidationError({field: 'HTML is not allowed.'})
+        allowed_controls = '\t\r\n' if field == 'description' else ''
+        if any((ord(char) < 32 or 127 <= ord(char) <= 159)
+               and char not in allowed_controls for char in value):
+            raise serializers.ValidationError(
+                {field: 'Control characters are not allowed.'})
+
+    def update(self, instance, validated_data):
+        """Save only the submitted quiz fields."""
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(
+            update_fields=[*validated_data, 'updated_at']
+        )
+        return instance

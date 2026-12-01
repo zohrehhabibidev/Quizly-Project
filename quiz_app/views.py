@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -10,6 +11,7 @@ from .serializers import (
     QuizCreateSerializer,
     QuizReadSerializer,
     QuizSerializer,
+    QuizUpdateSerializer,
 )
 from .services import generate_quiz
 from .utils import get_quiz_queryset
@@ -41,14 +43,39 @@ class QuizCreateView(APIView):
 
 
 class QuizDetailView(APIView):
-    """Retrieve a single quiz owned by the current user."""
+    """Manage a single quiz owned by the current user."""
 
     permission_classes = [IsAuthenticated, IsQuizOwner]
 
-    def get(self, request, pk):
-        """Return the requested quiz after checking ownership."""
+    def get_owned_quiz(self, request, pk):
+        """Retrieve a quiz and verify its ownership."""
         if not 1 <= pk <= 2**63 - 1:
             raise Http404
         quiz = get_object_or_404(get_quiz_queryset(), pk=pk)
         self.check_object_permissions(request, quiz)
+        return quiz
+
+    def get(self, request, pk):
+        """Return the requested quiz."""
+        quiz = self.get_owned_quiz(request, pk)
         return Response(QuizReadSerializer(quiz).data)
+
+    def patch(self, request, pk):
+        """Partially update an owned quiz."""
+        quiz = self.get_owned_quiz(request, pk)
+        serializer = QuizUpdateSerializer(
+            quiz, data=request.data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            if serializer.validated_data:
+                serializer.save()
+                quiz.refresh_from_db(
+                    fields=[field.attname for field in quiz._meta.fields])
+            return Response(QuizReadSerializer(quiz).data)
+
+    def delete(self, request, pk):
+        """Permanently delete an owned quiz."""
+        quiz = self.get_owned_quiz(request, pk)
+        quiz.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
