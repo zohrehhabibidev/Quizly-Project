@@ -1,6 +1,13 @@
 
 import re
+import wave
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
+
+from yt_dlp import YoutubeDL
+from yt_dlp.utils import YoutubeDLError
 
 from django.core.exceptions import ValidationError
 from django.db.models import Prefetch
@@ -64,3 +71,87 @@ def get_quiz_queryset():
     return Quiz.objects.prefetch_related(
         Prefetch('questions', queryset=questions)
     ).order_by('-created_at', '-id')
+
+
+class AudioExtractionError(RuntimeError):
+    """Expose a safe failure message for audio preparation."""
+
+
+class AudioLogger:
+    """Suppress downloader output containing URLs or local paths."""
+
+    def debug(self, message):
+        """Discard external diagnostic messages."""
+        pass
+
+    warning = debug
+    error = debug
+
+
+def build_audio_options(directory):
+    """Configure one audio download and FFmpeg WAV conversion."""
+    return {
+        'format': 'bestaudio/best', 'noplaylist': True,
+        'outtmpl': str(Path(directory) / 'audio.%(ext)s'),
+        'js_runtimes': {'node': {}}, 'socket_timeout': 30,
+        'retries': 3, 'fragment_retries': 3, 'extractor_retries': 3,
+        'file_access_retries': 3, 'concurrent_fragment_downloads': 1,
+        'quiet': True, 'no_warnings': True, 'logger': AudioLogger(),
+        'postprocessors': [{
+            'key': 'FFmpegExtractAudio', 'preferredcodec': 'wav',
+        }],
+    }
+
+
+def run_audio_operation(operation, *args):
+    """Translate external failures without disclosing their diagnostics."""
+    try:
+        return operation(*args)
+    except (OSError, YoutubeDLError, wave.Error, EOFError, ValueError):
+        raise AudioExtractionError('Audio extraction failed.') from None
+
+
+def download_audio(video_url, directory):
+    """Download a canonical single video and return its converted path."""
+    video_url = normalize_youtube_url(video_url)
+    try:
+        with YoutubeDL(build_audio_options(directory)) as downloader:
+            result = downloader.download([video_url])
+    except (OSError, YoutubeDLError, ValueError):
+        raise AudioExtractionError('Audio extraction failed.') from None
+    if result:
+        raise AudioExtractionError('Audio extraction failed.')
+    return Path(directory) / 'audio.wav'
+
+
+def read_audio_frames(audio_path):
+    """Check every PCM frame using bounded memory, including truncation."""
+    with wave.open(str(audio_path), 'rb') as audio:
+        frame_size = audio.getnchannels() * audio.getsampwidth()
+        remaining = audio.getnframes()
+        if not remaining or audio.getframerate() <= 0:
+            raise AudioExtractionError('Invalid audio file.')
+        while remaining:
+            count = min(remaining, 65536)
+            if len(audio.readframes(count)) != count * frame_size:
+                raise AudioExtractionError('Invalid audio file.')
+            remaining -= count
+
+
+def validate_audio_file(audio_path):
+    """Reject missing, empty, unsupported or truncated WAV files."""
+    run_audio_operation(read_audio_frames, audio_path)
+
+
+@contextmanager
+def extract_audio(video_url):
+    """Yield validated audio until consumption ends, then remove all files."""
+    video_url = normalize_youtube_url(video_url)
+    temporary = run_audio_operation(TemporaryDirectory)
+    try:
+        audio_path = run_audio_operation(
+            download_audio, video_url, temporary.name)
+        validate_audio_file(audio_path)
+        yield audio_path
+    finally:
+        run_audio_operation(temporary.cleanup)
