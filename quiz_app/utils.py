@@ -1,8 +1,10 @@
 
 import json
+import logging
 import re
 import wave
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from pickle import UnpicklingError
@@ -10,9 +12,15 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx2
+from google import genai
+from google.auth.exceptions import TransportError
+from google.genai import errors, types
+from pydantic import ValidationError as SDKValidationError
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import YoutubeDLError
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Prefetch
 
@@ -24,6 +32,10 @@ from .validators import (
 
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com'}
 SHORT_HOST = 'youtu.be'
+MAX_TRANSCRIPT_CHARACTERS = 100000
+MAX_RESPONSE_TEXT_CHARACTERS = 100000
+MAX_QUIZ_OUTPUT_TOKENS = 8192
+_gemini_operation_active = ContextVar('gemini_operation_active', default=False)
 _whisper_model_lock = Lock()
 _whisper_transcription_lock = Lock()
 
@@ -82,12 +94,16 @@ QUIZ_RESPONSE_SCHEMA = {
 
 def build_quiz_prompt(transcript):
     """Append a lossless JSON transcript string to reusable instructions."""
+    return QUIZ_PROMPT_INSTRUCTIONS + encode_quiz_transcript(transcript)
+
+
+def encode_quiz_transcript(transcript):
+    """Validate and losslessly encode untrusted transcript data."""
     if not isinstance(transcript, str) or not transcript.strip():
         raise ValidationError('Invalid transcript.')
     if any(0xD800 <= ord(char) <= 0xDFFF for char in transcript):
         raise ValidationError('Invalid transcript.')
-    transcript_data = json.dumps(transcript, ensure_ascii=False)
-    return QUIZ_PROMPT_INSTRUCTIONS + transcript_data
+    return json.dumps(transcript, ensure_ascii=False)
 
 
 def reject_json_constant(value):
@@ -179,6 +195,175 @@ class AudioExtractionError(RuntimeError):
 
 class TranscriptionError(RuntimeError):
     """Expose a safe failure message for transcription preparation."""
+
+
+class GeminiIntegrationError(RuntimeError):
+    """Expose stable safe failure messages for future HTTP mapping."""
+
+
+class GeminiTransportFilter(logging.Filter):
+    """Hide transport diagnostics only in the current Gemini operation."""
+
+    def filter(self, record):
+        """Preserve transport logging outside Gemini's execution context."""
+        return not _gemini_operation_active.get()
+
+
+_gemini_transport_filter = GeminiTransportFilter()
+
+
+@contextmanager
+def protect_gemini_transport_logs():
+    """Prevent request URLs and wire diagnostics reaching handlers."""
+    for name in ('httpx2', 'httpcore2.connection', 'httpcore2.http11',
+                 'httpcore2.http2', 'httpcore2.proxy', 'httpcore2.socks',
+                 'google_genai._transformers', 'google_genai._common',
+                 'google_genai.types', 'google_genai.models',
+                 'google_genai._api_client'):
+        logging.getLogger(name).addFilter(_gemini_transport_filter)
+    token = _gemini_operation_active.set(True)
+    try:
+        yield
+    finally:
+        _gemini_operation_active.reset(token)
+
+
+def get_gemini_config():
+    """Read and validate both Gemini settings when integration is invoked."""
+    values = []
+    for name in ('GEMINI_API_KEY', 'GEMINI_MODEL'):
+        value = getattr(settings, name, '')
+        if not isinstance(value, str) or not value.strip():
+            raise GeminiIntegrationError('Gemini configuration unavailable.')
+        values.append(value.strip())
+    return tuple(values)
+
+
+def build_gemini_http_options():
+    """Configure request timeout and SDK retries, not a total deadline."""
+    return types.HttpOptions(
+        timeout=60000,
+        retry_options=types.HttpRetryOptions(
+            attempts=3, initial_delay=1, max_delay=5,
+            exp_base=2, jitter=1, http_status_codes=[500, 502, 503, 504],
+        ),
+    )
+
+
+def create_gemini_client():
+    """Return a fresh client; direct use must protect logs and close it."""
+    api_key, _ = get_gemini_config()
+    with protect_gemini_transport_logs(), handle_gemini_failures():
+        return genai.Client(
+            vertexai=False, api_key=api_key,
+            http_options=build_gemini_http_options(),
+        )
+
+
+def gemini_api_failure_message(code):
+    """Map status codes without inspecting or exposing raw diagnostics."""
+    if code in (401, 403):
+        return 'Gemini authentication or permission failure.'
+    if code == 404:
+        return 'Gemini model unavailable.'
+    if code == 429:
+        return 'Gemini quota or rate limit exceeded.'
+    if code == 408 or isinstance(code, int) and 500 <= code < 600:
+        return 'Gemini service temporarily unavailable.'
+    return 'Gemini request rejected.'
+
+
+@contextmanager
+def handle_gemini_failures():
+    """Translate expected SDK failures across construction and cleanup."""
+    try:
+        yield
+    except errors.APIError as error:
+        raise GeminiIntegrationError(
+            gemini_api_failure_message(error.code)) from None
+    except (httpx2.RequestError, TransportError, OSError):
+        raise GeminiIntegrationError('Gemini network failure.') from None
+    except (errors.UnknownApiResponseError, SDKValidationError,
+            json.JSONDecodeError, RecursionError):
+        raise GeminiIntegrationError('Invalid generated quiz.') from None
+
+
+def build_quiz_generation_config():
+    """Configure one structured generation without automatic follow-ups."""
+    return types.GenerateContentConfig(
+        system_instruction=QUIZ_PROMPT_INSTRUCTIONS,
+        response_mime_type='application/json',
+        response_json_schema=QUIZ_RESPONSE_SCHEMA, candidate_count=1,
+        max_output_tokens=MAX_QUIZ_OUTPUT_TOKENS,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(
+            disable=True), automatic_continuation=False,
+    )
+
+
+def prepare_quiz_transcript(transcript):
+    """Enforce the application input limit before client initialization."""
+    if isinstance(transcript, str):
+        if len(transcript) > MAX_TRANSCRIPT_CHARACTERS:
+            raise GeminiIntegrationError('Invalid transcript.')
+    try:
+        return encode_quiz_transcript(transcript)
+    except ValidationError:
+        raise GeminiIntegrationError('Invalid transcript.') from None
+
+
+def require_gemini_candidate(response):
+    """Require one completed candidate and no prompt-level blocking."""
+    if not isinstance(response, types.GenerateContentResponse):
+        raise GeminiIntegrationError('Gemini response blocked or incomplete.')
+    feedback = response.prompt_feedback
+    if feedback and feedback.block_reason not in (
+            None, types.BlockedReason.BLOCKED_REASON_UNSPECIFIED):
+        raise GeminiIntegrationError('Gemini response blocked or incomplete.')
+    if not response.candidates or len(response.candidates) != 1:
+        raise GeminiIntegrationError('Gemini response blocked or incomplete.')
+    candidate = response.candidates[0]
+    if candidate.finish_reason != types.FinishReason.STOP:
+        raise GeminiIntegrationError('Gemini response blocked or incomplete.')
+    return candidate
+
+
+def require_gemini_text_parts(candidate):
+    """Reject non-text payloads, allowing SDK thought metadata."""
+    if not candidate.content or not candidate.content.parts:
+        raise GeminiIntegrationError('Gemini response blocked or incomplete.')
+    for part in candidate.content.parts:
+        payload = part.model_dump(
+            exclude={'text', 'thought', 'thought_signature'})
+        if any(value is not None for value in payload.values()):
+            raise GeminiIntegrationError('Invalid generated quiz.')
+
+
+def parse_gemini_quiz(response):
+    """Bound extracted text before our parser; SDK also parses internally."""
+    require_gemini_text_parts(require_gemini_candidate(response))
+    text = response.text
+    if not isinstance(text, str):
+        raise GeminiIntegrationError('Gemini response blocked or incomplete.')
+    if len(text) > MAX_RESPONSE_TEXT_CHARACTERS:
+        raise GeminiIntegrationError('Invalid generated quiz.')
+    if not text.strip():
+        raise GeminiIntegrationError('Gemini response blocked or incomplete.')
+    try:
+        return parse_quiz_response(text)
+    except ValidationError:
+        raise GeminiIntegrationError('Invalid generated quiz.') from None
+
+
+def generate_quiz_content(transcript):
+    """Generate and validate a quiz without persisting any data."""
+    contents = prepare_quiz_transcript(transcript)
+    _, model = get_gemini_config()
+    config = build_quiz_generation_config()
+    with protect_gemini_transport_logs(), handle_gemini_failures():
+        with create_gemini_client() as client:
+            response = client.models.generate_content(
+                model=model, contents=contents, config=config)
+            return parse_gemini_quiz(response)
 
 
 def clean_transcript(result):
