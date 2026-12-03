@@ -1,6 +1,7 @@
 """HTTP creation contracts using real JWTs and local service doubles."""
 
 import json
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from django.test import override_settings
@@ -9,11 +10,12 @@ from auth_app.tests.helpers import (
     AuthTestCase, NOW, client_with, make_user, post, signed_claim,
 )
 from quiz_app.models import Question, Quiz
+from quiz_app.utils import GeminiIntegrationError
 
 
 URL = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 SHORT_URL = 'https://youtu.be/dQw4w9WgXcQ'
-SERVICE = 'quiz_app.views.generate_quiz'
+SERVICE = 'quiz_app.views.create_quiz_data'
 SECRET = 'private Gemini credential: test-secret-value'
 
 
@@ -120,17 +122,26 @@ class QuizCreationTests(AuthTestCase):
                     400, 'non_field_errors',
                 )
 
-    def test_generation_unavailable(self):
-        """The real placeholder returns a temporary 503 without writes."""
-        before = self.snapshot()
-        response = post(self.client, 'quizzes', {'url': URL})
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json(), {
-            'detail': 'Quiz generation is not available yet.',
-        })
-        self.assertEqual(self.snapshot(), before)
+    def test_expected_generation_failure(self):
+        """An expected service failure is mocked and never calls providers."""
+        self.assert_service_failure(GeminiIntegrationError(SECRET))
 
-    def generate_locally(self, owner, video_url):
+    def assert_service_failure(self, error):
+        """Keep exact safe JSON, snapshot, call and cookie assertions."""
+        before = self.snapshot()
+        with patch(SERVICE, side_effect=error) as service:
+            response = post(self.client, 'quizzes', {'url': URL})
+        self.assertEqual(response.status_code, 500)
+        service.assert_called_once_with(self.user, URL)
+        self.assertEqual(response.json(),
+                         {'detail': 'Quiz generation failed.'})
+        self.assertEqual(response['Content-Type'], 'application/json')
+        for private in (SECRET, 'Traceback', type(error).__name__):
+            self.assertNotContains(response, private, status_code=500)
+        self.assertEqual(self.snapshot(), before)
+        self.assert_no_cookies(response)
+
+    def generate_locally(self, owner, video_url, content):
         """Persist deterministic mock output without any external AI calls."""
         quiz = Quiz.objects.create(owner=owner, video_url=video_url,
                                    title='Local quiz', description='Fixture')
@@ -165,14 +176,22 @@ class QuizCreationTests(AuthTestCase):
                           for question in quiz.questions.order_by('id')],
         }
 
+    @contextmanager
+    def local_generation(self):
+        """Double preparation and persistence; keep real serialization."""
+        with patch('quiz_app.views.prepare_quiz', return_value=(URL, {})):
+            with patch('quiz_app.views.persist_quiz',
+                       side_effect=self.generate_locally) as service:
+                yield service
+
     def assert_success(self, payload):
         """Require exact serialized output and complete persisted mock data."""
         before = super().snapshot()
-        with patch(SERVICE, side_effect=self.generate_locally) as service:
+        with self.local_generation() as service:
             response = post(self.client, 'quizzes', payload,
                             HTTP_ORIGIN='https://frontend.example')
         self.assertEqual(response.status_code, 201)
-        service.assert_called_once_with(self.user, URL)
+        service.assert_called_once_with(self.user, URL, {})
         quiz = Quiz.objects.get()
         self.assertEqual(quiz.owner_id, self.user.pk)
         self.assertEqual(Question.objects.count(), 10)
@@ -202,16 +221,8 @@ class QuizCreationTests(AuthTestCase):
         self.assert_success({'url': URL, 'owner': other.pk})
         self.assertFalse(Quiz.objects.filter(owner=other).exists())
 
-    @override_settings(DEBUG=False)
     def test_service_failure_hides_sensitive_details(self):
-        """Characterize the current generic HTML 500, not a JSON contract."""
-        before = self.snapshot()
-        self.client.raise_request_exception = False
-        with patch(SERVICE, side_effect=RuntimeError(SECRET)) as service:
-            response = post(self.client, 'quizzes', {'url': URL})
-        self.assertEqual(response.status_code, 500)
-        service.assert_called_once_with(self.user, URL)
-        self.assertTrue(response['Content-Type'].startswith('text/html'))
-        self.assertNotContains(response, SECRET, status_code=500)
-        self.assertNotContains(response, 'Traceback', status_code=500)
-        self.assertEqual(self.snapshot(), before)
+        """Unexpected failures hide diagnostics under either DEBUG setting."""
+        for debug in (False, True):
+            with self.subTest(debug=debug), override_settings(DEBUG=debug):
+                self.assert_service_failure(RuntimeError(SECRET))

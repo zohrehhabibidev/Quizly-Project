@@ -35,7 +35,7 @@ class QuizMutationTests(AuthTestCase):
         super().setUp()
         self.enterContext(override_settings(ROOT_URLCONF='core.urls'))
         self.generator = self.enterContext(patch(
-            'quiz_app.views.generate_quiz',
+            'quiz_app.views.prepare_quiz',
             side_effect=AssertionError('Mutation invoked generation'),
         ))
         self.quiz = self.make_quiz()
@@ -484,12 +484,18 @@ class QuizMutationTests(AuthTestCase):
                 '+00:00', 'Z')
         return data
 
+    def post_existing_quiz(self):
+        """Double preparation and persistence, retaining real serialization."""
+        with patch('quiz_app.views.prepare_quiz',
+                   return_value=(self.quiz.video_url, {})):
+            with patch('quiz_app.views.persist_quiz', return_value=self.quiz):
+                return self.client.post(
+                    COLLECTION, {'url': self.quiz.video_url}, format='json',
+                    HTTP_ORIGIN='http://testserver')
+
     def test_post_response_contract(self):
         """POST retains full question timestamps rather than compact GET."""
-        with patch('quiz_app.views.generate_quiz', return_value=self.quiz):
-            response = self.client.post(
-                COLLECTION, {'url': self.quiz.video_url}, format='json',
-                HTTP_ORIGIN='http://testserver')
+        response = self.post_existing_quiz()
         self.assertEqual(response.status_code, 201)
         expected = self.client.get(self.path).json()
         self.assert_quiz(expected, self.quiz)
@@ -514,7 +520,7 @@ class QuizCascadeRollbackTests(AuthFixtures, APITransactionTestCase):
         self.quiz = self.make_quiz()
         self.path = f'{COLLECTION}{self.quiz.pk}/'
         self.generator = self.enterContext(patch(
-            'quiz_app.views.generate_quiz',
+            'quiz_app.views.prepare_quiz',
             side_effect=AssertionError('DELETE invoked generation')))
         self.addCleanup(self.generator.assert_not_called)
 
