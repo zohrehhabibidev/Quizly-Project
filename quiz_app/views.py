@@ -1,3 +1,5 @@
+import logging
+
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
@@ -13,8 +15,19 @@ from .serializers import (
     QuizSerializer,
     QuizUpdateSerializer,
 )
-from .services import generate_quiz
+from .services import persist_quiz, prepare_quiz
 from .utils import get_quiz_queryset
+
+
+logger = logging.getLogger(__name__)
+
+
+def create_quiz_data(owner, video_url):
+    """Prepare externally, then persist and serialize before atomic exit."""
+    video_url, content = prepare_quiz(video_url)
+    with transaction.atomic():
+        quiz = persist_quiz(owner, video_url, content)
+        return QuizSerializer(quiz).data
 
 
 class QuizCreateView(APIView):
@@ -31,15 +44,14 @@ class QuizCreateView(APIView):
         serializer = QuizCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            quiz = generate_quiz(
+            data = create_quiz_data(
                 request.user, serializer.validated_data['url'])
-        except NotImplementedError:
+        except Exception:
+            logger.error('Quiz creation failed.')
             return Response(
-                {'detail': 'Quiz generation is not available yet.'},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        return Response(QuizSerializer(quiz).data,
-                        status=status.HTTP_201_CREATED)
+                {'detail': 'Quiz generation failed.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response(data, status=status.HTTP_201_CREATED)
 
 
 class QuizDetailView(APIView):
