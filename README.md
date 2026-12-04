@@ -257,3 +257,7 @@ them does not establish live service availability or frontend acceptance.
 - Quiz answers are included in API responses for frontend quiz evaluation.
   Quiz attempts and scores are not persisted by this backend. The Django
   development server instructions above are for local evaluation.
+
+### Legal Information
+
+This repository contains only the Quizly backend. The official frontend provided by Developer Akademie is used without modifications. Legal pages, including the imprint and privacy policy, are outside the scope of this backend implementation. Before any public deployment, the operator must review and update the applicable legal information.
