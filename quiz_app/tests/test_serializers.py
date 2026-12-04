@@ -2,16 +2,15 @@ import json
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from django.utils.dateparse import parse_datetime
 from rest_framework.renderers import JSONRenderer
 
-from ..models import Quiz, Question
+from ..models import Question, Quiz
 from ..serializers import (
     QuestionSerializer,
-    QuizSerializer,
     QuizCreateSerializer,
+    QuizSerializer,
 )
 
 

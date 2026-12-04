@@ -2,7 +2,7 @@
 from django.core.exceptions import ValidationError
 from rest_framework import serializers
 
-from .models import Quiz, Question
+from .models import Question, Quiz
 from .utils import normalize_youtube_url
 from .validators import validate_plain_text
 

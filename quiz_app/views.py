@@ -12,22 +12,13 @@ from .permissions import IsQuizOwner
 from .serializers import (
     QuizCreateSerializer,
     QuizReadSerializer,
-    QuizSerializer,
     QuizUpdateSerializer,
 )
-from .services import persist_quiz, prepare_quiz
+from .services import create_quiz_data
 from .utils import get_quiz_queryset
 
 
 logger = logging.getLogger(__name__)
-
-
-def create_quiz_data(owner, video_url):
-    """Prepare externally, then persist and serialize before atomic exit."""
-    video_url, content = prepare_quiz(video_url)
-    with transaction.atomic():
-        quiz = persist_quiz(owner, video_url, content)
-        return QuizSerializer(quiz).data
 
 
 class QuizCreateView(APIView):

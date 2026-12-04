@@ -1,10 +1,19 @@
 from django.db import transaction
 
 from .models import Question, Quiz
+from .serializers import QuizSerializer
 from .utils import (
     extract_audio, generate_quiz_content, normalize_youtube_url,
     transcribe_audio,
 )
+
+
+def create_quiz_data(owner, video_url):
+    """Prepare externally, then persist and serialize before atomic exit."""
+    video_url, content = prepare_quiz(video_url)
+    with transaction.atomic():
+        quiz = persist_quiz(owner, video_url, content)
+        return QuizSerializer(quiz).data
 
 
 def generate_quiz(owner, video_url):

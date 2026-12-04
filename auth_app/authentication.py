@@ -11,7 +11,9 @@ class CookieJWTAuthentication(JWTAuthentication):
         """Reject malformed claims while preserving JWT error responses."""
         try:
             return super().get_validated_token(raw_token)
-        except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        except (
+            KeyError, TypeError, ValueError, OverflowError, OSError
+        ) as exc:
             raise InvalidToken('Invalid token claims.') from exc
 
     def authenticate(self, request):

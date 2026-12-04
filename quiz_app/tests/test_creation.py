@@ -179,8 +179,8 @@ class QuizCreationTests(AuthTestCase):
     @contextmanager
     def local_generation(self):
         """Double preparation and persistence; keep real serialization."""
-        with patch('quiz_app.views.prepare_quiz', return_value=(URL, {})):
-            with patch('quiz_app.views.persist_quiz',
+        with patch('quiz_app.services.prepare_quiz', return_value=(URL, {})):
+            with patch('quiz_app.services.persist_quiz',
                        side_effect=self.generate_locally) as service:
                 yield service
 

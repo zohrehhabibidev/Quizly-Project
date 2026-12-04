@@ -97,6 +97,7 @@ class SchemaTests(SimpleTestCase):
     """Group B: local schema contract, without live Gemini assumptions."""
 
     def test_exact_schema(self):
+        """Require the complete independently defined quiz schema."""
         opts = {'type': 'array', 'minItems': 4, 'maxItems': 4,
                 'items': {'type': 'string'}}
         question = {'type': 'object', 'additionalProperties': False,
@@ -252,6 +253,7 @@ class GeneratedQuizTests(SimpleTestCase):
                         self.assert_rejected(replace_text(path, value))
 
     def test_normalization_and_internal_whitespace(self):
+        """Trim outer whitespace while preserving internal whitespace."""
         data = quiz_fixture()
         data.update(title='  A  title?!  ',
                     description=' \tFirst\r\n\tSecond  line!\nThird \n')
@@ -461,6 +463,7 @@ class SharedValidationTests(SimpleTestCase):
                 self.assertEqual(serializer.validated_data, payload)
 
     def test_read_only_serializer_contracts(self):
+        """Preserve ordered read-only fields and ignore injected values."""
         quiz = ('id', 'title', 'description', 'created_at', 'updated_at',
                 'video_url', 'questions')
         cases = ((QuizSerializer, quiz), (QuizReadSerializer, quiz),

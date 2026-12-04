@@ -1,22 +1,22 @@
 from django.db import DatabaseError
-from rest_framework.views import APIView
-from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 
 from .serializers import LoginSerializer, RegisterSerializer
 from .utils import (
     generate_tokens,
     get_login_data,
-    get_logout_session,
-    get_logout_response,
     get_logout_error_response,
-    revoke_session,
-    set_auth_cookies,
+    get_logout_response,
+    get_logout_session,
     get_refresh_response,
     get_unauthorized_response,
     refresh_access_token,
+    revoke_session,
+    set_auth_cookies,
 )
 
 

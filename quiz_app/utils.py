@@ -13,16 +13,15 @@ from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db.models import Prefetch
 from google import genai
 from google.auth.exceptions import TransportError
 from google.genai import errors, types
 from pydantic import ValidationError as SDKValidationError
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import YoutubeDLError
-
-from django.conf import settings
-from django.core.exceptions import ValidationError
-from django.db.models import Prefetch
 
 from .models import Question, Quiz
 from .validators import (

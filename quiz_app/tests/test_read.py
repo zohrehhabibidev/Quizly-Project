@@ -29,7 +29,7 @@ class QuizReadTests(AuthTestCase):
         super().setUp()
         self.enterContext(override_settings(ROOT_URLCONF='core.urls'))
         self.generator = self.enterContext(patch(
-            'quiz_app.views.prepare_quiz',
+            'quiz_app.services.prepare_quiz',
             side_effect=AssertionError('GET invoked generation'),
         ))
 

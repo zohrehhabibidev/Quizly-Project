@@ -4,8 +4,8 @@ from django.db import models
 from django.utils import timezone
 
 from .validators import (
-    validate_question_options,
     validate_correct_answer,
+    validate_question_options,
 )
 
 
